@@ -68,7 +68,7 @@ These are **JSON body sizes, not full network-packet sizes**. Differences reflec
 ## SIS #4 — Scale-out and resilience
 
 Redis cache (cache-aside), Kafka (vote events + worker), circuit breaker / timeouts / fallback / graceful shutdown, Kubernetes with HPA, k6 load test.
-Report: [REPORT_SIS4.md](REPORT_SIS4.md). Step-by-step run instructions: [INSTRUCTIONS_RU.md](INSTRUCTIONS_RU.md).
+Report: [REPORT_SIS4.md](REPORT_SIS4.md).
 
 ```
 Dockerfile               API server + worker image
@@ -78,5 +78,3 @@ k8s/                     postgres, redis, kafka, api, worker, hpa
 benchmarks/sis4_load.js        load test (SIS #1 peak, x3, x6, x10)
 benchmarks/sis4_resilience.js  stop Redis / Kafka during load
 ```
-
-Note: the server now listens on plain HTTP port 8080 by default. For the SIS #2 HTTPS setup set `PORT=8443`, `TLS_CERT` and `TLS_KEY`.
