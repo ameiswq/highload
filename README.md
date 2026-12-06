@@ -78,3 +78,17 @@ k8s/                     postgres, redis, kafka, api, worker, hpa
 benchmarks/sis4_load.js        load test (SIS #1 peak, x3, x6, x10)
 benchmarks/sis4_resilience.js  stop Redis / Kafka during load
 ```
+
+### How to run 
+
+```powershell
+docker build -t polls-voting:1.0 .
+kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+kubectl patch deployment metrics-server -n kube-system --type=json --patch-file k8s/metrics-server-patch.json
+kubectl create configmap db-init --from-file=migrations/001_init.sql
+kubectl apply -f k8s/postgres.yaml -f k8s/redis.yaml -f k8s/kafka.yaml
+kubectl apply -f k8s/api.yaml -f k8s/worker.yaml -f k8s/hpa.yaml
+k6 run benchmarks/sis4_load.js
+```
+
+Results of the load test: `benchmarks/results/sis4-load.txt`, `monitor.txt`, `sis4-resilience.txt`.
