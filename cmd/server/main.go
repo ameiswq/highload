@@ -5,6 +5,9 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
+	"strings"
+	"syscall"
 	"time"
 
 	"PollsVoting/internal/handler"
@@ -14,6 +17,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
+	"github.com/redis/go-redis/v9"
+	"github.com/segmentio/kafka-go"
 )
 
 func main() {
@@ -46,11 +51,34 @@ func main() {
 
 	log.Println("Connected to PostgreSQL")
 
+	// Redis (optional): REDIS_ADDR=redis:6379
+	var cache *redis.Client
+	if addr := os.Getenv("REDIS_ADDR"); addr != "" {
+		cache = redis.NewClient(&redis.Options{Addr: addr})
+		defer cache.Close()
+		log.Println("Redis cache enabled:", addr)
+	}
+
+	// Kafka (optional): KAFKA_BROKERS=kafka:9092
+	var producer *kafka.Writer
+	if brokers := os.Getenv("KAFKA_BROKERS"); brokers != "" {
+		producer = &kafka.Writer{
+			Addr:                   kafka.TCP(strings.Split(brokers, ",")...),
+			Topic:                  "votes",
+			Balancer:               &kafka.Hash{},    // partition by key (poll id)
+			RequiredAcks:           kafka.RequireAll, // acks=all (lecture 9)
+			BatchTimeout:           5 * time.Millisecond,
+			AllowAutoTopicCreation: true,
+		}
+		defer producer.Close()
+		log.Println("Kafka producer enabled:", brokers)
+	}
+
 	pollRepo := repository.NewPollRepository(db)
-	pollService := service.NewPollService(pollRepo)
+	pollService := service.NewPollService(pollRepo, cache)
 	pollHandler := handler.NewPollHandler(pollService)
 	voteRepo := repository.NewVoteRepository(db)
-	voteService := service.NewVoteService(voteRepo)
+	voteService := service.NewVoteService(voteRepo, producer)
 	voteHandler := handler.NewVoteHandler(voteService)
 	router := gin.Default()
 
@@ -92,7 +120,7 @@ func main() {
 
 	port := os.Getenv("PORT")
 	if port == "" {
-		port = "8443"
+		port = "8080"
 	}
 
 	server := &http.Server{
@@ -104,18 +132,33 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	log.Printf(
-		"HTTPS REST API running on port %s",
-		port,
-	)
+	// Run the server in the background
+	go func() {
+		var err error
+		certFile := os.Getenv("TLS_CERT") // e.g. certs/localhost.pem (local HTTPS run, SIS #2)
+		keyFile := os.Getenv("TLS_KEY")
+		if certFile != "" {
+			log.Printf("HTTPS REST API running on port %s", port)
+			err = server.ListenAndServeTLS(certFile, keyFile)
+		} else {
+			log.Printf("HTTP REST API running on port %s", port)
+			err = server.ListenAndServe()
+		}
+		if err != nil && err != http.ErrServerClosed {
+			log.Fatal(err)
+		}
+	}()
 
-	err = server.ListenAndServeTLS(
-		"certs/localhost.pem",
-		"certs/localhost-key.pem",
-	)
+	// Graceful shutdown: Kubernetes sends SIGTERM when it removes a pod (for example when
+	// the autoscaler scales down). We stop taking new requests and let running ones finish.
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	<-stop
 
-	if err != nil {
-		log.Fatal(err)
+	log.Println("Shutting down...")
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer shutdownCancel()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		log.Println("Shutdown error:", err)
 	}
-
 }

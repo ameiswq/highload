@@ -64,3 +64,19 @@ These are **JSON body sizes, not full network-packet sizes**. Differences reflec
 
 **Choice for this project:** REST/JSON is sufficient for poll creation, voting and result reads at the tested load. SSE is the simpler option for pushing live result updates; use WebSocket if real-time **two-way** interaction becomes necessary. gRPC is a reasonable future internal-service option but was **not implemented or measured** in SIS #2. HTTP/2 was evaluated as a transport for the existing REST endpoints.
 
+
+## SIS #4 — Scale-out and resilience
+
+Redis cache (cache-aside), Kafka (vote events + worker), circuit breaker / timeouts / fallback / graceful shutdown, Kubernetes with HPA, k6 load test.
+Report: [REPORT_SIS4.md](REPORT_SIS4.md). Step-by-step run instructions: [INSTRUCTIONS_RU.md](INSTRUCTIONS_RU.md).
+
+```
+Dockerfile               API server + worker image
+cmd/worker/              Kafka consumer (invalidates the results cache)
+internal/resilience/     circuit breaker
+k8s/                     postgres, redis, kafka, api, worker, hpa
+benchmarks/sis4_load.js        load test (SIS #1 peak, x3, x6, x10)
+benchmarks/sis4_resilience.js  stop Redis / Kafka during load
+```
+
+Note: the server now listens on plain HTTP port 8080 by default. For the SIS #2 HTTPS setup set `PORT=8443`, `TLS_CERT` and `TLS_KEY`.

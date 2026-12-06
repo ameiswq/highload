@@ -3,19 +3,85 @@ package service
 import (
 	"PollsVoting/internal/model"
 	"PollsVoting/internal/repository"
+	"PollsVoting/internal/resilience"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"strings"
+	"time"
+
+	"github.com/redis/go-redis/v9"
 )
 
+// Results are cached for 2 seconds (SIS #1: "result updates within 2s").
+// The worker also deletes the key as soon as a new vote arrives (see cmd/worker).
+const resultsCacheTTL = 2 * time.Second
+
 type PollService struct {
-	repo *repository.PollRepository
+	repo    *repository.PollRepository
+	cache   *redis.Client // nil = no cache
+	breaker *resilience.CircuitBreaker
 }
 
-func NewPollService(repo *repository.PollRepository) *PollService {
-	return &PollService{repo: repo}
+func NewPollService(repo *repository.PollRepository, cache *redis.Client) *PollService {
+	return &PollService{
+		repo:    repo,
+		cache:   cache,
+		breaker: resilience.NewCircuitBreaker("redis", 5, 10*time.Second),
+	}
+}
+
+func ResultsCacheKey(pollID int64) string {
+	return fmt.Sprintf("results:poll:%d", pollID)
+}
+
+// getCachedResults returns nil when there is no cached value or Redis does not work.
+func (s *PollService) getCachedResults(ctx context.Context, pollID int64) *model.PollResults {
+	if s.cache == nil || !s.breaker.Allow() {
+		return nil
+	}
+
+	// Redis must answer fast, otherwise we go to the database
+	ctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+
+	data, err := s.cache.Get(ctx, ResultsCacheKey(pollID)).Bytes()
+	if err == redis.Nil {
+		s.breaker.Success() // cache miss, Redis itself is fine
+		return nil
+	}
+	if err != nil {
+		log.Printf("redis get failed: %v", err)
+		s.breaker.Failure()
+		return nil
+	}
+	s.breaker.Success()
+
+	var results model.PollResults
+	if err := json.Unmarshal(data, &results); err != nil {
+		return nil
+	}
+	return &results
+}
+
+func (s *PollService) saveResultsToCache(ctx context.Context, results *model.PollResults) {
+	if s.cache == nil || !s.breaker.Allow() {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+
+	data, _ := json.Marshal(results)
+	if err := s.cache.Set(ctx, ResultsCacheKey(results.PollID), data, resultsCacheTTL).Err(); err != nil {
+		log.Printf("redis set failed: %v", err)
+		s.breaker.Failure()
+		return
+	}
+	s.breaker.Success()
 }
 
 func (s *PollService) GetPoll(
@@ -118,7 +184,12 @@ func (s *PollService) GetResults(
 		return nil, ErrInvalidPoll
 	}
 
-	// Get poll with its options from database
+	// Cache-aside: 1) try Redis
+	if cached := s.getCachedResults(ctx, pollID); cached != nil {
+		return cached, nil
+	}
+
+	// 2) cache miss: get poll with its options from database
 	poll, err := s.repo.GetByID(ctx, pollID)
 	if err != nil {
 		return nil, err
@@ -163,6 +234,9 @@ func (s *PollService) GetResults(
 			},
 		)
 	}
+
+	// 3) save to Redis for the next readers
+	s.saveResultsToCache(ctx, results)
 
 	return results, nil
 }

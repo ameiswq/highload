@@ -1,0 +1,25 @@
+# Kafka consumer: invalidates the results cache when a vote event arrives.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: polls-worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: polls-worker }
+  template:
+    metadata:
+      labels: { app: polls-worker }
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: worker
+          image: polls-voting:1.0
+          imagePullPolicy: IfNotPresent
+          command: ["/app/worker"]
+          env:
+            - { name: REDIS_ADDR, value: "redis:6379" }
+            - { name: KAFKA_BROKERS, value: "kafka:9092" }
+          resources:
+            requests: { cpu: "100m", memory: "32Mi" }
+            limits: { cpu: "250m", memory: "128Mi" }

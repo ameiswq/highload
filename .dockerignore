@@ -1,0 +1,6 @@
+.env
+certs
+benchmarks
+k8s
+*.md
+.git

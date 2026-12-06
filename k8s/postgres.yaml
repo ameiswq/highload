@@ -1,0 +1,49 @@
+# PostgreSQL: 1 pod. The schema + test data come from migrations/001_init.sql
+# (ConfigMap "db-init", created with: kubectl create configmap db-init --from-file=migrations/001_init.sql)
+# No persistent volume: data is lost when the pod is deleted (fine for a load test).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: postgres }
+  template:
+    metadata:
+      labels: { app: postgres }
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: postgres
+          image: postgres:16
+          args: ["-c", "max_connections=200", "-c", "shared_buffers=256MB"]
+          env:
+            - { name: POSTGRES_DB, value: polls }
+            - { name: POSTGRES_USER, value: postgres }
+            - { name: POSTGRES_PASSWORD, value: postgres }
+          ports:
+            - containerPort: 5432
+          resources:
+            requests: { cpu: "500m", memory: "512Mi" }
+            limits: { cpu: "2", memory: "1Gi" }
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "polls"]
+            periodSeconds: 5
+          volumeMounts:
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+      volumes:
+        - name: init
+          configMap:
+            name: db-init
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+spec:
+  selector: { app: postgres }
+  ports:
+    - port: 5432
